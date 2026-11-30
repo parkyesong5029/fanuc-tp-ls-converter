@@ -16,7 +16,7 @@ namespace FanucConverter.Installer
     {
         private const string AppDisplayName = "FANUC TP ↔ LS 변환기";
         private const string AppFolderName = "FANUC TP-LS Converter";
-        private const string AppVersion = "1.1.0";
+        private const string AppVersion = "1.2.0";
         private const string Publisher = "FANUC TP-LS Tools";
         private const string RegUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\FanucTpLsConverter";
 
