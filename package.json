@@ -1,0 +1,16 @@
+{
+  "name": "fanuc-tp-ls-converter",
+  "version": "1.0.0",
+  "description": "FANUC Robot Teach Pendant binary (.tp) <-> ASCII (.ls) bidirectional converter",
+  "main": "src/index.js",
+  "bin": {
+    "tp2ls": "bin/tp2ls.js",
+    "ls2tp": "bin/ls2tp.js"
+  },
+  "scripts": {
+    "test": "node test/verify.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

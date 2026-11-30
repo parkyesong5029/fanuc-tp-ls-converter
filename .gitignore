@@ -1,0 +1,10 @@
+# Intermediate build artifacts
+desktop/build/
+!desktop/build/.gitkeep
+
+# Temporary test outputs
+verify_result.txt
+*.log
+node_modules/
+.DS_Store
+Thumbs.db
