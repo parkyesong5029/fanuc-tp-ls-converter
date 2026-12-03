@@ -6,5 +6,7 @@ desktop/build/
 verify_result.txt
 *.log
 node_modules/
+.agent/
+__pycache__/
 .DS_Store
 Thumbs.db

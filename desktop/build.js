@@ -62,6 +62,8 @@ runCsc([
   path.join(srcDir, 'Core', 'Comments.cs'),
   path.join(srcDir, 'Core', 'TpToLs.cs'),
   path.join(srcDir, 'Core', 'LsToTp.cs'),
+  path.join(srcDir, 'Core', 'TpCompatEngine.cs'),
+  path.join(srcDir, 'App', 'UiTheme.cs'),
   path.join(srcDir, 'App', 'MainForm.cs'),
   path.join(srcDir, 'App', 'Program.cs'),
 ]);

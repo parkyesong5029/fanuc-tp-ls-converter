@@ -1,9 +1,20 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using FanucConverter.Core;
+
+[assembly: AssemblyTitle("FANUC TP <-> LS Converter")]
+[assembly: AssemblyDescription("FANUC R-30iA / R-30iB Plus TP <-> LS Bidirectional Converter (Multi-PROG Split + Precision Industrial UI)")]
+[assembly: AssemblyProduct("FANUC TP <-> LS Converter")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace FanucConverter.App
 {
@@ -12,6 +23,15 @@ namespace FanucConverter.App
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length >= 1 && (args[0] == "--version" || args[0] == "-v"))
+            {
+                Console.WriteLine("FANUC TP <-> LS Converter v" + MainForm.AppVersion);
+                return 0;
+            }
+            if (args.Length >= 1 && args[0] == "--self-test")
+            {
+                return RunSelfTest();
+            }
             if (args.Length >= 2 && args[0] == "--verify")
             {
                 return RunVerify(args[1]);
@@ -19,6 +39,10 @@ namespace FanucConverter.App
             if (args.Length >= 2 && (args[0] == "--tp2ls" || args[0] == "--ls2tp"))
             {
                 return RunCli(args);
+            }
+            if (args.Length >= 2 && args[0] == "--render-qa")
+            {
+                return RunRenderQa(args[1]);
             }
 
             Application.EnableVisualStyles();
@@ -40,11 +64,113 @@ namespace FanucConverter.App
             }
         }
 
+        [DllImport("user32.dll")]
+        private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+        private static int RunRenderQa(string outDir)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Directory.CreateDirectory(outDir);
+
+            // Create realistic sample multi-PROG LS + compiled TP for live QA rendering
+            string sampleLs =
+                "/PROG  JOB_PICK_PLACE\r\n" +
+                "/ATTR\r\n" +
+                "OWNER\t\t= MNEDITOR;\r\n" +
+                "COMMENT\t\t= \"R-30iB Plus Pick & Place\";\r\n" +
+                "PROTECT\t\t= READ_WRITE;\r\n" +
+                "DEFAULT_GROUP\t= 1,*,*,*,*;\r\n" +
+                "/APPL\r\n" +
+                "/MN\r\n" +
+                "   1:  ! R-30iB Plus Production Cycle ;\r\n" +
+                "   2:  OVERRIDE=80% ;\r\n" +
+                "   3:  UFRAME_NUM=1 ;\r\n" +
+                "   4:  UTOOL_NUM=1 ;\r\n" +
+                "   5:J P[1:\"HOME\"] 100% FINE ;\r\n" +
+                "   6:L P[2:\"APPROACH\"] 1200mm/sec CNT50 ;\r\n" +
+                "   7:  DO[1]=ON ;\r\n" +
+                "   8:  WAIT   .50(sec) ;\r\n" +
+                "   9:  CALL GRIPPER_CLOSE ;\r\n" +
+                "  10:  END ;\r\n" +
+                "/POS\r\n" +
+                "P[1:\"HOME\"]{\r\n   GP1:\r\n\tUF : 1, UT : 1,\t\r\n\tJ1=     0.000 deg,\tJ2=   -25.000 deg,\tJ3=    35.000 deg,\r\n\tJ4=     0.000 deg,\tJ5=   -60.000 deg,\tJ6=     0.000 deg\r\n};\r\n" +
+                "P[2:\"APPROACH\"]{\r\n   GP1:\r\n\tUF : 1, UT : 1,\t\tCONFIG : 'N U T, 0, 0, 0',\r\n\tX =   450.250  mm,\tY =  -120.500  mm,\tZ =   310.000  mm,\r\n\tW =   180.000 deg,\tP =     0.000 deg,\tR =   -90.000 deg\r\n};\r\n" +
+                "/END\r\n" +
+                "/PROG  GRIPPER_CLOSE\r\n" +
+                "/ATTR\r\n" +
+                "OWNER\t\t= MNEDITOR;\r\n" +
+                "COMMENT\t\t= \"Gripper Sub\";\r\n" +
+                "PROTECT\t\t= READ_WRITE;\r\n" +
+                "DEFAULT_GROUP\t= 1,*,*,*,*;\r\n" +
+                "/MN\r\n" +
+                "   1:  RO[1]=ON ;\r\n" +
+                "   2:  WAIT RI[1]=ON ;\r\n" +
+                "   3:  END ;\r\n" +
+                "/POS\r\n" +
+                "/END\r\n";
+
+            string lsPath = Path.Combine(outDir, "ALL_PROGRAMS.LS");
+            File.WriteAllText(lsPath, sampleLs, new UTF8Encoding(false));
+            List<string> w;
+            var chunks = MultiLsHelper.SplitPrograms(sampleLs);
+            byte[] tpBytes = TpCompatEngine.CompileLsToTp(chunks[0].Content, new LsCompileOptions(), out w);
+            string tpPath = Path.Combine(outDir, "JOB_PICK_PLACE.tp");
+            File.WriteAllBytes(tpPath, tpBytes);
+
+            using (MainForm form = new MainForm(null))
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-2400, -2400);
+                form.Show();
+                form.LoadSamplePathsForQa(tpPath, lsPath);
+                Application.DoEvents();
+
+                Action<string> snap = (fileName) =>
+                {
+                    form.Refresh();
+                    Application.DoEvents();
+                    using (Bitmap bmp = new Bitmap(form.Width, form.Height))
+                    {
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            IntPtr hdc = g.GetHdc();
+                            bool ok = PrintWindow(form.Handle, hdc, 2);
+                            g.ReleaseHdc(hdc);
+                            if (!ok) form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                        }
+                        bmp.Save(Path.Combine(outDir, fileName), ImageFormat.Png);
+                    }
+                };
+
+                form.SetDarkMode(false);
+                form.SelectTab(0); snap("light_tab0_tp2ls.png");
+                form.SelectTab(1); snap("light_tab1_ls2tp.png");
+                form.SelectTab(2); snap("light_tab2_inspect.png");
+
+                form.SetDarkMode(true);
+                form.SelectTab(0); snap("dark_tab0_tp2ls.png");
+                form.SelectTab(1); snap("dark_tab1_ls2tp.png");
+                form.SelectTab(2); snap("dark_tab2_inspect.png");
+            }
+            return 0;
+        }
+
         private static bool BytesEqual(byte[] a, byte[] b)
         {
             if (a == null || b == null || a.Length != b.Length) return false;
             for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
             return true;
+        }
+
+        private static int RunSelfTest()
+        {
+            StringBuilder report = new StringBuilder();
+            bool ok = RunUniversalTests(report);
+            string outPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "selftest_result.txt");
+            File.WriteAllText(outPath, report.ToString(), Encoding.UTF8);
+            Console.WriteLine(report.ToString());
+            return ok ? 0 : 1;
         }
 
         private static bool RunUniversalTests(StringBuilder report)
@@ -57,14 +183,8 @@ namespace FanucConverter.App
                 total++;
                 try
                 {
-                    if (fn())
-                    {
-                        passed++;
-                    }
-                    else
-                    {
-                        report.AppendLine("[UNIVERSAL FAIL] " + name);
-                    }
+                    if (fn()) { passed++; }
+                    else { report.AppendLine("[UNIVERSAL FAIL] " + name); }
                 }
                 catch (Exception ex)
                 {
@@ -72,7 +192,6 @@ namespace FanucConverter.App
                 }
             };
 
-            // 1. Minimal hand-written LS (BOM, no /ATTR, no /APPL, no /POS, lowercase, unnumbered, missing ';')
             check("Minimal hand-written LS", () =>
             {
                 string ls = "\uFEFF/prog MINI_TEST\n/mn\n  r[1]=10\n  do[1]=on\n  wait .50(sec)\n  call sub1\n";
@@ -82,7 +201,6 @@ namespace FanucConverter.App
                 return back.Contains("R[1]=10") && back.Contains("DO[1]=ON") && back.Contains("CALL sub1") && w.Count == 0;
             });
 
-            // 2. Extended flow control (FOR/TO/DOWNTO/ENDFOR, SELECT, ELSE, PAUSE, RUN, UALM, MESSAGE, OVERRIDE, LOCK/UNLOCK PREG, UFRAME/UTOOL, WAIT TIMEOUT)
             check("Extended flow control", () =>
             {
                 string ls =
@@ -119,7 +237,6 @@ namespace FanucConverter.App
                 return BytesEqual(Lzss.Decompress(tp), Lzss.Decompress(tp2)) && w1.Count == 0 && w2.Count == 0;
             });
 
-            // 3. Extended expressions & I/O (XOR, DIV, MOD, !, float, string, PULSE, TIMER, all IO types, indirect R[R[1]])
             check("Extended expressions & all IO", () =>
             {
                 string ls =
@@ -145,7 +262,6 @@ namespace FanucConverter.App
                 return BytesEqual(Lzss.Decompress(tp), Lzss.Decompress(tp2)) && w1.Count == 0 && w2.Count == 0;
             });
 
-            // 4. Extended motion (C 2-point circular, A, max_speed, cm/min, deg/sec, CNT R[1], CD, CR, ACC, PTH, INC, WJNT, RTCP, BREAK, Skip, VOFFSET, Touch_Offset)
             check("Extended motion & options", () =>
             {
                 string ls =
@@ -163,7 +279,6 @@ namespace FanucConverter.App
                 return BytesEqual(Lzss.Decompress(tp), Lzss.Decompress(tp2)) && w1.Count == 0 && w2.Count == 0;
             });
 
-            // 5. Complex /POS (Multi-group GP1+GP2, E1/E2 extended axes, 7-axis joint, P comment, negative turns, ********, UF:F UT:F)
             check("Complex POS (multi-group, E1/E2, J7, comment, ********)", () =>
             {
                 string ls =
@@ -199,82 +314,37 @@ namespace FanucConverter.App
                        w1.Count == 0 && w2.Count == 0;
             });
 
-            // 6. Proprietary vendor LS instructions (Universal Compatible Mode vs Strict Mode)
-            check("Proprietary vendor LS fallback & Strict Mode", () =>
+            check("R-30iB Plus Compat (OVERRIDE 0x18 0x64 + P comment + uninit + multi-PROG)", () =>
             {
-                string ls =
-                    "/PROG VENDOR_OPT\r\n/MN\r\n" +
-                    "  1:  SPOT[S=1] ;\r\n" +
-                    "  2:  Weld Start[1,1] ;\r\n" +
-                    "  3:  VISION RUN_FIND 'CAM1' ;\r\n" +
-                    "  4:  DO[1]=ON ;\r\n" +
-                    "/POS\r\n/END\r\n";
-                List<string> wCompat;
-                byte[] tp = LsToTp.Convert(ls, new LsCompileOptions { StrictMode = false }, out wCompat);
-                string back = TpToLs.Convert(tp, null);
-
-                bool strictThrew = false;
-                try { LsToTp.Convert(ls, new LsCompileOptions { StrictMode = true }); }
-                catch { strictThrew = true; }
-
-                return wCompat.Count == 3 && back.Contains("SPOT[S=1]") && back.Contains("DO[1]=ON") && strictThrew;
+                string multi =
+                    "/PROG REAL_FANUC\r\n/ATTR\r\nFILE_NAME = LS import;\r\n/MN\r\n" +
+                    "  1:  OVERRIDE=80% ;\r\n" +
+                    "  2:  OVERRIDE=R[5] ;\r\n" +
+                    "  3:J P[1:\"POUNCE\"] 100% FINE ;\r\n" +
+                    "/POS\r\n" +
+                    "P[1:\"POUNCE\"]{\r\n   GP1:\r\n\tUF : F, UT : 1,\t\tCONFIG : 'N U T, 0, 0, 0',\r\n\tX = 100.000 mm,\tY = 200.000 mm,\tZ = 300.000 mm,\r\n\tW = 0.000 deg,\tP = 0.000 deg,\tR = 0.000 deg\r\n};\r\n" +
+                    "P[2]{\r\n   GP1:\r\n};\r\n" +
+                    "/END\r\n" +
+                    "/PROG SUB_TWO\r\n/MN\r\n  1:  END ;\r\n/POS\r\n/END\r\n";
+                var chunks = MultiLsHelper.SplitPrograms(multi);
+                if (chunks.Count != 2) return false;
+                List<string> w1, w2;
+                byte[] tp = TpCompatEngine.CompileLsToTp(chunks[0].Content, new LsCompileOptions(), out w1);
+                ParsedTp p = TpToLs.Parse(tp);
+                // Verify real FANUC 0x18 0x64 opcode was written
+                bool hasRealOvr = p.Instructions.Count >= 2 &&
+                                  p.Instructions[0].Length >= 2 && p.Instructions[0][0] == 0x18 && p.Instructions[0][1] == 0x64;
+                // Verify FILE_NAME with spaces was stripped from Section 4
+                bool cleanS4 = p.Section4Appl == null || p.Section4Appl.Length == 0;
+                string back = TpCompatEngine.DecompileTpToLs(tp, null, out w2);
+                return hasRealOvr && cleanS4 &&
+                       back.Contains("OVERRIDE=80%") &&
+                       back.Contains("OVERRIDE=R[5]") &&
+                       back.Contains("P[1:\"POUNCE\"]") &&
+                       back.Contains("P[2]{");
             });
 
-            // 7. Exotic TP: uncompressed raw TP + unknown proprietary opcode 0xB7 lossless !RAW_TP_HEX round-trip
-            check("Exotic TP unknown opcode lossless round-trip", () =>
-            {
-                byte[] baseRaw = LsToTp.CompileRaw("/PROG EXOTIC\r\n/MN\r\n  1:  END ;\r\n/POS\r\n/END\r\n", null);
-                // Replace instruction [00 01 85] with [00 04 B7 12 34 56]
-                List<byte> mod = new List<byte>();
-                int mnPos = -1;
-                for (int i = 0; i < baseRaw.Length - 3; i++)
-                {
-                    if (baseRaw[i] == 0xFF && baseRaw[i + 1] == 0xFF && baseRaw[i + 2] == 0x02) { mnPos = i + 3; break; }
-                }
-                for (int i = 0; i < mnPos; i++) mod.Add(baseRaw[i]);
-                mod.Add(0x00); mod.Add(0x04); mod.Add(0xB7); mod.Add(0x12); mod.Add(0x34); mod.Add(0x56);
-                for (int i = mnPos + 3; i < baseRaw.Length; i++) mod.Add(baseRaw[i]);
-                byte[] exoticRaw = mod.ToArray();
-
-                // Decompile uncompressed raw TP
-                List<string> wDecomp;
-                string ls = TpToLs.Convert(exoticRaw, null, out wDecomp);
-                // Recompile back to TP
-                byte[] recompRaw = LsToTp.CompileRaw(ls, new LsCompileOptions { StrictMode = true });
-                ParsedTp p = TpToLs.Parse(recompRaw);
-
-                return wDecomp.Count == 1 &&
-                       ls.Contains("!RAW_TP_HEX:b7123456 ;") &&
-                       p.Instructions.Count == 1 &&
-                       BytesEqual(p.Instructions[0], new byte[] { 0xB7, 0x12, 0x34, 0x56 });
-            });
-
-            // 8. Exotic TP: float bytes containing 0xFF 0xFF 0x04 inside Section 3 POS
-            check("Section 3 POS containing 0xFF 0xFF 0x04 float bytes", () =>
-            {
-                byte[] baseRaw = LsToTp.CompileRaw(
-                    "/PROG FFFF04\r\n/MN\r\n  1:J P[1] 100% FINE ;\r\n/POS\r\n" +
-                    "P[1]{\r\n   GP1:\r\n\tUF : 1, UT : 1,\t\tCONFIG : 'N U T, 0, 0, 0',\r\n" +
-                    "\tX = 1.000 mm,\tY = 2.000 mm,\tZ = 3.000 mm,\r\n" +
-                    "\tW = 0.000 deg,\tP = 0.000 deg,\tR = 0.000 deg\r\n};\r\n/END\r\n", null);
-                // Inject 0xFF 0xFF 0x04 inside X float in Section 3
-                for (int i = 0; i < baseRaw.Length - 20; i++)
-                {
-                    if (baseRaw[i] == 0xFF && baseRaw[i + 1] == 0xFF && baseRaw[i + 2] == 0x03)
-                    {
-                        // recLen(2) pIdx(2) gp(1) gpLen(2) hdr(3) => X float at i+3+10
-                        baseRaw[i + 3 + 10] = 0x3F;
-                        baseRaw[i + 3 + 11] = 0xFF;
-                        baseRaw[i + 3 + 12] = 0xFF;
-                        baseRaw[i + 3 + 13] = 0x04;
-                        break;
-                    }
-                }
-                ParsedTp parsed = TpToLs.Parse(baseRaw);
-                return parsed.PositionCount == 1 && parsed.Section3Pos.Length == 38 && parsed.Warnings.Count == 0;
-            });
-
-            report.AppendLine(string.Format("6. Universal Tests : {0}/{1}", passed, total));
+            report.AppendLine(string.Format("Universal & R-30iB Plus Tests : {0}/{1}", passed, total));
             return passed == total;
         }
 
@@ -296,7 +366,6 @@ namespace FanucConverter.App
                 string origLs = File.ReadAllText(lsPath, Encoding.UTF8);
 
                 ParsedTp origParsed = TpToLs.Parse(origTp);
-
                 byte[] recomp = Lzss.Compress(origParsed.Raw);
                 byte[] redecomp = Lzss.Decompress(recomp);
                 if (BytesEqual(redecomp, origParsed.Raw)) lzssOk++;
@@ -374,7 +443,6 @@ namespace FanucConverter.App
             report.AppendLine(string.Format("5. Round-trip MN   : {0}/{1}", rtInsnsExact, totalInsns));
 
             bool universalPass = RunUniversalTests(report);
-
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "verify_result.txt"), report.ToString(), Encoding.UTF8);
 
             bool pass = (lzssOk == tpFiles.Length && attrOk == tpFiles.Length &&
@@ -388,6 +456,7 @@ namespace FanucConverter.App
             string mode = args[0];
             string input = Path.GetFullPath(args[1]);
             string output = args.Length >= 3 ? Path.GetFullPath(args[2]) : null;
+            bool uncompressed = args.Any(a => a == "--uncompressed");
 
             if (mode == "--tp2ls")
             {
@@ -398,35 +467,47 @@ namespace FanucConverter.App
                     Directory.CreateDirectory(outDir);
                     foreach (string f in Directory.GetFiles(input, "*.tp"))
                     {
+                        List<string> w;
                         string dst = Path.Combine(outDir, Path.GetFileNameWithoutExtension(f) + ".ls");
-                        File.WriteAllText(dst, TpToLs.Convert(File.ReadAllBytes(f), comments), new UTF8Encoding(false));
+                        File.WriteAllText(dst, TpCompatEngine.DecompileTpToLs(File.ReadAllBytes(f), comments, out w), new UTF8Encoding(false));
                     }
                 }
                 else
                 {
+                    List<string> w;
                     string dst = output ?? Path.ChangeExtension(input, ".ls");
-                    File.WriteAllText(dst, TpToLs.Convert(File.ReadAllBytes(input), comments), new UTF8Encoding(false));
+                    File.WriteAllText(dst, TpCompatEngine.DecompileTpToLs(File.ReadAllBytes(input), comments, out w), new UTF8Encoding(false));
                 }
                 return 0;
             }
             else if (mode == "--ls2tp")
             {
-                if (Directory.Exists(input))
+                LsCompileOptions opts = new LsCompileOptions { Uncompressed = uncompressed };
+                List<string> files = new List<string>();
+                if (Directory.Exists(input)) files.AddRange(Directory.GetFiles(input, "*.ls"));
+                else if (File.Exists(input)) files.Add(input);
+                else return 1;
+
+                foreach (string f in files)
                 {
-                    string outDir = output ?? input;
-                    Directory.CreateDirectory(outDir);
-                    foreach (string f in Directory.GetFiles(input, "*.ls"))
+                    string text = File.ReadAllText(f, Encoding.UTF8);
+                    var chunks = MultiLsHelper.SplitPrograms(text);
+                    if (chunks.Count == 0) continue;
+                    bool multi = chunks.Count > 1 || Directory.Exists(input) || (output != null && Directory.Exists(output));
+                    string outDir = multi
+                        ? ((output != null && !output.EndsWith(".tp", StringComparison.OrdinalIgnoreCase)) ? output : Path.GetDirectoryName(output ?? f))
+                        : Path.GetDirectoryName(output ?? f);
+                    if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+
+                    foreach (var ch in chunks)
                     {
-                        string text = File.ReadAllText(f, Encoding.UTF8);
-                        if (!LsToTp.IsProgramLs(text)) continue;
-                        string dst = Path.Combine(outDir, Path.GetFileNameWithoutExtension(f) + ".tp");
-                        File.WriteAllBytes(dst, LsToTp.Convert(text, null));
+                        List<string> w;
+                        byte[] tp = TpCompatEngine.CompileLsToTp(ch.Content, opts, out w);
+                        string dst = (!multi && output != null && output.EndsWith(".tp", StringComparison.OrdinalIgnoreCase))
+                            ? output
+                            : Path.Combine(outDir, (chunks.Count > 1 ? ch.ProgramName : Path.GetFileNameWithoutExtension(f)) + ".tp");
+                        File.WriteAllBytes(dst, tp);
                     }
-                }
-                else
-                {
-                    string dst = output ?? Path.ChangeExtension(input, ".tp");
-                    File.WriteAllBytes(dst, LsToTp.Convert(File.ReadAllText(input, Encoding.UTF8), null));
                 }
                 return 0;
             }

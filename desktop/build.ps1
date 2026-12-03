@@ -100,6 +100,8 @@ $appSources = @(
     (Join-Path $SrcDir "Core\Comments.cs"),
     (Join-Path $SrcDir "Core\TpToLs.cs"),
     (Join-Path $SrcDir "Core\LsToTp.cs"),
+    (Join-Path $SrcDir "Core\TpCompatEngine.cs"),
+    (Join-Path $SrcDir "App\UiTheme.cs"),
     (Join-Path $SrcDir "App\MainForm.cs"),
     (Join-Path $SrcDir "App\Program.cs")
 )
